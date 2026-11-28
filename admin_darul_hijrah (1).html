@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin Darul Hijrah</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--g:#123f32;--g2:#1d6049;--gold:#d5ad5b;--bg:#f4f6f2;--ink:#20332c;--muted:#68786f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui, sans-serif}
+header{background:var(--g);color:white;padding:18px 16px}header b{font: bold 22px Georgia,serif}header small{display:block;color:#e9d49f;margin-top:4px}
+main{max-width:900px;margin:22px auto;padding:0 14px}.panel{background:white;border:1px solid #e3e9e3;border-radius:14px;padding:18px;margin-bottom:16px;box-shadow:0 5px 18px #163d2b0b}
+h2{font: bold 23px Georgia,serif;color:var(--g);margin:0 0 14px}label{display:block;font-size:13px;font-weight:700;margin:12px 0 5px}
+input,textarea,select{width:100%;padding:12px;border:1px solid #ccd6ce;border-radius:8px;font:inherit;background:white;color:var(--ink)}
+textarea{min-height:105px;resize:vertical}button{border:0;border-radius:8px;padding:11px 15px;background:var(--g2);color:white;font-weight:750;font-size:14px;cursor:pointer;margin:8px 6px 0 0}
+button.secondary{background:#e8eee9;color:var(--g)}button.danger{background:#a43d32}.tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}.tabs button{background:#e7eee8;color:var(--g)}.tabs button.active{background:var(--g);color:white}
+.item{border:1px solid #e2e9e3;border-radius:10px;padding:12px;margin:10px 0}.item strong{color:var(--g)}.item p{margin:5px 0;color:var(--muted);white-space:pre-wrap}.muted{color:var(--muted);font-size:13px}.hidden{display:none!important}.status{padding:10px;border-radius:8px;background:#edf4ee;color:var(--g);margin:10px 0;white-space:pre-wrap}.status.err{background:#fff0ed;color:#9b3428}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:600px){.row{grid-template-columns:1fr}main{margin:14px auto}.panel{padding:15px}}
+</style></head>
+<body>
+<header><b>Darul Hijrah — Panel Admin</b><small>Ilmu • Amal • Dakwah</small></header>
+<main>
+<div id="setup" class="panel">
+<h2>Pengaturan koneksi</h2>
+<p>Isi Project URL dan anon/publishable key dari Supabase. Jangan pernah memasukkan service_role key di halaman ini.</p>
+<label>Supabase Project URL</label><input id="projectUrl" placeholder="https://xxxx.supabase.co">
+<label>Anon / Publishable key</label><textarea id="publicKey" placeholder="Tempel anon atau sb_publishable_... key di sini" style="min-height:75px"></textarea>
+<button id="saveConfig">Simpan koneksi di perangkat ini</button>
+<p class="muted">Kunci publik boleh digunakan di website karena akses tetap dibatasi oleh Row Level Security (RLS). Jangan bagikan password admin.</p>
+</div>
+<div id="login" class="panel hidden"><h2>Login Administrator</h2><label>Email</label><input id="email" type="email" autocomplete="username"><label>Password</label><input id="password" type="password" autocomplete="current-password"><button id="loginBtn">Masuk</button><button type="button" id="forgotBtn" class="secondary">Lupa password?</button><p id="forgotMessage" class="muted"></p></div>
+<div id="recovery" class="panel hidden"><h2>Buat Password Baru</h2><p>Tautan pemulihan berhasil dibuka. Silakan buat password baru untuk akun administrator.</p><label>Password baru</label><input id="newPassword" type="password" autocomplete="new-password" minlength="8" placeholder="Minimal 8 karakter"><label>Ulangi password baru</label><input id="confirmPassword" type="password" autocomplete="new-password" minlength="8" placeholder="Ketik ulang password"><button type="button" id="saveNewPassword">Simpan Password Baru</button><p id="recoveryMessage" class="muted"></p></div>
+<div id="app" class="hidden">
+<div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin-bottom:3px">Dashboard Admin</h2><span id="who" class="muted"></span></div><button id="logout" class="secondary">Keluar</button></div><div id="message" class="status hidden"></div></div>
+<div class="panel">
+<div class="tabs" id="tabs">
+<button data-tab="berita" class="active">Berita</button><button data-tab="kegiatan">Kegiatan</button><button data-tab="kajian_kitab">Kajian Kitab</button><button data-tab="jadwal">Jadwal</button>
+</div>
+<h2 id="formTitle">Tambah Berita</h2><form id="contentForm">
+<div id="fields"></div><button type="submit">Simpan data</button><button type="button" id="cancelEdit" class="secondary hidden">Batal edit</button>
+</form>
+</div>
+<div class="panel"><h2 id="listTitle">Daftar Berita</h2><div id="records"></div></div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let supabaseClient=null,currentTab='berita',editingId=null,currentUser=null;
+const RECOVERY_REDIRECT='https://jabonmedia-hub.github.io/Darul-Hijrah/admin_darul_hijrah.html';
+let recoveryMode=false;
+const schemas={
+ berita:{title:'Berita',fields:[['judul','Judul','text',true],['kategori','Kategori','text',false],['isi','Isi berita','textarea',false],['gambar_url','URL gambar (opsional)','url',false],['diterbitkan','Status publikasi','check',false]]},
+ kegiatan:{title:'Kegiatan',fields:[['nama_kegiatan','Nama kegiatan','text',true],['tanggal','Tanggal','date',false],['lokasi','Lokasi','text',false],['deskripsi','Deskripsi','textarea',false],['gambar_url','URL gambar (opsional)','url',false],['diterbitkan','Status publikasi','check',false]]},
+ kajian_kitab:{title:'Kajian Kitab',fields:[['judul_kitab','Judul kitab','text',true],['bab','Bab / pembahasan','text',false],['pemateri','Pemateri','text',false],['materi','Materi kajian','textarea',false],['audio_url','URL audio (opsional)','url',false],['diterbitkan','Status publikasi','check',false]]},
+ jadwal:{title:'Jadwal',fields:[['nama_pengajian','Nama pengajian','text',true],['hari','Hari','text',false],['waktu','Waktu','text',false],['keterangan','Keterangan','textarea',false]]}
+};
+function msg(t,err=false){$('message').textContent=t;$('message').classList.remove('hidden','err');if(err)$('message').classList.add('err')}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function showState(){ $('setup').classList.toggle('hidden',!!supabaseClient); $('login').classList.toggle('hidden',!supabaseClient||!!currentUser||recoveryMode); $('app').classList.toggle('hidden',!currentUser||recoveryMode); $('recovery').classList.toggle('hidden',!recoveryMode); }
+function initClient(url,key){
+ supabaseClient=window.supabase.createClient(url,key);
+ supabaseClient.auth.onAuthStateChange((event,session)=>{
+  if(event==='PASSWORD_RECOVERY'){
+   recoveryMode=true;currentUser=null;showState();
+   $('recoveryMessage').textContent='Masukkan password baru Anda.';
+  }
+ });
+ showState();
+}
+function renderFields(data={}){$('fields').innerHTML=schemas[currentTab].fields.map(([name,label,type,required])=>{
+ let value=data[name]??'';
+ if(type==='check')return `<label><input style="width:auto" type="checkbox" id="f_${name}" ${value?'checked':''}> ${label} (centang untuk tampil di website)</label>`;
+ if(type==='textarea')return `<label>${label}</label><textarea id="f_${name}">${esc(value)}</textarea>`;
+ return `<label>${label}</label><input id="f_${name}" type="${type}" value="${esc(value)}" ${required?'required':''}>`;
+ }).join('')}
+function val(name,type){let el=$('f_'+name);return type==='check'?el.checked:(el.value.trim()||null)}
+function renderTab(){editingId=null;$('formTitle').textContent='Tambah '+schemas[currentTab].title;$('listTitle').textContent='Daftar '+schemas[currentTab].title;$('cancelEdit').classList.add('hidden');renderFields();loadRecords()}
+async function loadRecords(){let {data,error}=await supabaseClient.from(currentTab).select('*').order('created_at',{ascending:false});if(error){$('records').textContent=error.message;return}
+ $('records').innerHTML=data.length?data.map(r=>`<div class="item"><strong>${esc(r.judul||r.nama_kegiatan||r.judul_kitab||r.nama_pengajian)}</strong><p>${esc(r.kategori||r.bab||r.hari||'')} ${r.diterbitkan===true?'• Terbit':'• Draft'}</p><p>${esc((r.isi||r.deskripsi||r.materi||r.keterangan||'').slice(0,180))}</p><button data-edit="${r.id}">Edit</button><button class="danger" data-delete="${r.id}">Hapus</button></div>`).join(''):'<p class="muted">Belum ada data.</p>';
+ $('records').querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>editRecord(data.find(x=>x.id===b.dataset.edit)));
+ $('records').querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>deleteRecord(b.dataset.delete));
+}
+function editRecord(r){editingId=r.id;$('formTitle').textContent='Edit '+schemas[currentTab].title;renderFields(r);$('cancelEdit').classList.remove('hidden');window.scrollTo({top:0,behavior:'smooth'})}
+async function deleteRecord(id){if(!confirm('Hapus data ini?'))return;let {error}=await supabaseClient.from(currentTab).delete().eq('id',id);if(error)msg(error.message,true);else{msg('Data berhasil dihapus.');loadRecords()}}
+$('saveConfig').onclick=()=>{let u=$('projectUrl').value.trim(),k=$('publicKey').value.trim();if(!u.startsWith('https://')||!k){alert('Isi Project URL dan anon/publishable key dengan benar.');return}localStorage.setItem('dh_url',u);localStorage.setItem('dh_key',k);initClient(u,k)};
+$('loginBtn').onclick=async()=>{let {data,error}=await supabaseClient.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error){alert(error.message);return}currentUser=data.user;await verifyAdmin()};
+$('forgotBtn').onclick=async()=>{
+ const email=$('email').value.trim();
+ $('forgotMessage').textContent='';
+ if(!email){$('forgotMessage').textContent='Masukkan email administrator terlebih dahulu.';return;}
+ const {error}=await supabaseClient.auth.resetPasswordForEmail(email,{redirectTo:RECOVERY_REDIRECT});
+ if(error){$('forgotMessage').textContent='Gagal mengirim: '+error.message;return;}
+ $('forgotMessage').textContent='Permintaan recovery diproses. Periksa kotak masuk dan folder Spam email Anda.';
+};
+$('saveNewPassword').onclick=async()=>{
+ const password=$('newPassword').value,confirmPassword=$('confirmPassword').value;
+ $('recoveryMessage').textContent='';
+ if(password.length<8){$('recoveryMessage').textContent='Password minimal 8 karakter.';return;}
+ if(password!==confirmPassword){$('recoveryMessage').textContent='Kedua password belum sama.';return;}
+ const {error}=await supabaseClient.auth.updateUser({password});
+ if(error){$('recoveryMessage').textContent='Gagal memperbarui password: '+error.message;return;}
+ $('recoveryMessage').textContent='Password berhasil diperbarui. Silakan login menggunakan password baru.';
+ await supabaseClient.auth.signOut();recoveryMode=false;currentUser=null;$('password').value='';$('newPassword').value='';$('confirmPassword').value='';showState();
+};
+async function verifyAdmin(){let {data,error}=await supabaseClient.from('admin_users').select('user_id').eq('user_id',currentUser.id).maybeSingle();if(error||!data){await supabaseClient.auth.signOut();currentUser=null;showState();alert('Akun ini belum terdaftar sebagai admin. Periksa admin_users.');return} $('who').textContent=currentUser.email;showState();renderTab()}
+$('logout').onclick=async()=>{await supabaseClient.auth.signOut();currentUser=null;showState()};
+$('tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{currentTab=b.dataset.tab;$('tabs').querySelectorAll('button').forEach(x=>x.classList.toggle('active',x===b));renderTab()});
+$('contentForm').onsubmit=async e=>{e.preventDefault();let obj={};for(let [n,l,t] of schemas[currentTab].fields)obj[n]=val(n,t);
+ let query=editingId?supabaseClient.from(currentTab).update(obj).eq('id',editingId):supabaseClient.from(currentTab).insert(obj);
+ let {error}=await query;if(error){msg(error.message,true);return}msg('Data berhasil disimpan.');renderTab()};
+$('cancelEdit').onclick=()=>renderTab();
+(async()=>{let u=localStorage.getItem('dh_url'),k=localStorage.getItem('dh_key');if(u&&k){initClient(u,k);let {data}=await supabaseClient.auth.getSession();const isRecoveryLink=location.search.includes('code=')||location.hash.includes('type=recovery');if(data.session&&!isRecoveryLink&&!recoveryMode){currentUser=data.session.user;await verifyAdmin()}}else showState()})();
+</script></body></html>
