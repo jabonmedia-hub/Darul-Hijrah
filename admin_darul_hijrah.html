@@ -45,6 +45,7 @@ button.secondary{background:#e8eee9;color:var(--g)}button.danger{background:#a43
 <script>
 const $=id=>document.getElementById(id);
 let supabaseClient=null,currentTab='berita',editingId=null,currentUser=null;
+const STORAGE_BUCKET='darul-hijrah-media';
 const RECOVERY_REDIRECT='https://jabonmedia-hub.github.io/Darul-Hijrah/admin_darul_hijrah.html';
 let recoveryMode=false;
 const schemas={
@@ -68,10 +69,23 @@ function initClient(url,key){
 }
 function renderFields(data={}){$('fields').innerHTML=schemas[currentTab].fields.map(([name,label,type,required])=>{
  let value=data[name]??'';
+ if(name==='gambar_url')return `<label>Foto ${schemas[currentTab].title} (opsional)</label><input type="hidden" id="f_gambar_url" value="${esc(value)}"><input id="f_gambar_file" type="file" accept="image/jpeg,image/png,image/webp"><p class="muted">Pilih foto dari perangkat (JPG, PNG, atau WebP; maksimal 5 MB). Foto akan diunggah ke Supabase Storage.</p><img id="imagePreview" src="${esc(value)}" alt="Pratinjau foto" style="${value?'display:block':'display:none'};max-width:100%;max-height:220px;object-fit:contain;border-radius:10px;margin-top:8px">`;
  if(type==='check')return `<label><input style="width:auto" type="checkbox" id="f_${name}" ${value?'checked':''}> ${label} (centang untuk tampil di website)</label>`;
  if(type==='textarea')return `<label>${label}</label><textarea id="f_${name}">${esc(value)}</textarea>`;
  return `<label>${label}</label><input id="f_${name}" type="${type}" value="${esc(value)}" ${required?'required':''}>`;
- }).join('')}
+ }).join('');
+ const photoInput=$('f_gambar_file');
+ if(photoInput)photoInput.onchange=()=>{const file=photoInput.files[0],preview=$('imagePreview');if(!file){return;}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){alert('Format foto harus JPG, PNG, atau WebP.');photoInput.value='';return;}if(file.size>5*1024*1024){alert('Ukuran foto maksimal 5 MB.');photoInput.value='';return;}preview.src=URL.createObjectURL(file);preview.style.display='block';};
+}
+async function uploadImage(file){
+ if(!file)return null;
+ const ext=(file.name.split('.').pop()||'jpg').toLowerCase().replace(/[^a-z0-9]/g,'');
+ const path=`${currentTab}/${Date.now()}-${Math.random().toString(36).slice(2,10)}.${ext}`;
+ const {error}=await supabaseClient.storage.from(STORAGE_BUCKET).upload(path,file,{cacheControl:'3600',upsert:false,contentType:file.type});
+ if(error)throw new Error('Upload foto gagal: '+error.message+' Pastikan bucket Storage dan izinnya sudah dibuat.');
+ const {data}=supabaseClient.storage.from(STORAGE_BUCKET).getPublicUrl(path);
+ return data.publicUrl;
+}
 function val(name,type){let el=$('f_'+name);return type==='check'?el.checked:(el.value.trim()||null)}
 function renderTab(){editingId=null;$('formTitle').textContent='Tambah '+schemas[currentTab].title;$('listTitle').textContent='Daftar '+schemas[currentTab].title;$('cancelEdit').classList.add('hidden');renderFields();loadRecords()}
 async function loadRecords(){let {data,error}=await supabaseClient.from(currentTab).select('*').order('created_at',{ascending:false});if(error){$('records').textContent=error.message;return}
@@ -104,9 +118,18 @@ $('saveNewPassword').onclick=async()=>{
 async function verifyAdmin(){let {data,error}=await supabaseClient.from('admin_users').select('user_id').eq('user_id',currentUser.id).maybeSingle();if(error||!data){await supabaseClient.auth.signOut();currentUser=null;showState();alert('Akun ini belum terdaftar sebagai admin. Periksa admin_users.');return} $('who').textContent=currentUser.email;showState();renderTab()}
 $('logout').onclick=async()=>{await supabaseClient.auth.signOut();currentUser=null;showState()};
 $('tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{currentTab=b.dataset.tab;$('tabs').querySelectorAll('button').forEach(x=>x.classList.toggle('active',x===b));renderTab()});
-$('contentForm').onsubmit=async e=>{e.preventDefault();let obj={};for(let [n,l,t] of schemas[currentTab].fields)obj[n]=val(n,t);
- let query=editingId?supabaseClient.from(currentTab).update(obj).eq('id',editingId):supabaseClient.from(currentTab).insert(obj);
- let {error}=await query;if(error){msg(error.message,true);return}msg('Data berhasil disimpan.');renderTab()};
+$('contentForm').onsubmit=async e=>{e.preventDefault();let obj={};
+ try{
+  for(let [n,l,t] of schemas[currentTab].fields){
+   if(n==='gambar_url'){
+    const file=$('f_gambar_file')?.files?.[0];
+    obj[n]=file?await uploadImage(file):($('f_gambar_url')?.value||null);
+   }else obj[n]=val(n,t);
+  }
+  let query=editingId?supabaseClient.from(currentTab).update(obj).eq('id',editingId):supabaseClient.from(currentTab).insert(obj);
+  let {error}=await query;if(error){msg(error.message,true);return}msg('Data berhasil disimpan.');renderTab();
+ }catch(error){msg(error.message||'Terjadi kesalahan saat mengunggah foto.',true)}
+};
 $('cancelEdit').onclick=()=>renderTab();
 (async()=>{let u=localStorage.getItem('dh_url'),k=localStorage.getItem('dh_key');if(u&&k){initClient(u,k);let {data}=await supabaseClient.auth.getSession();const isRecoveryLink=location.search.includes('code=')||location.hash.includes('type=recovery');if(data.session&&!isRecoveryLink&&!recoveryMode){currentUser=data.session.user;await verifyAdmin()}}else showState()})();
 </script></body></html>
